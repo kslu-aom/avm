@@ -23,6 +23,10 @@
 
 #include "avm_dsp/avm_dsp_common.h"
 
+#ifndef SF_LOW_ABLATE
+#define SF_LOW_ABLATE 0
+#endif
+
 #define MAX_MESH_SPEED 6  // Max speed setting for mesh motion method
 // Max speed setting for tx domain evaluation
 static MESH_PATTERN
@@ -129,10 +133,17 @@ static int frame_is_boosted(const AV2_COMP *cpi) {
 // Speed 5 caps sub-mode pruning at level 1 to limit coding loss while
 // retaining stage-2 checks; Speed 6 < 2160p keeps level 0 (off).
 static int prune_warp_delta_modes_level(int speed, int is_4k_or_larger) {
+#if SF_LOW_ABLATE == 2
+  static const uint8_t kLevels[2][8] = {
+    { 0, 0, 1, 1, 1, 1, 0, 4 },  // < 2160p
+    { 0, 0, 1, 1, 1, 1, 3, 3 },  // >= 2160p
+  };
+#else
   static const uint8_t kLevels[2][8] = {
     { 0, 1, 1, 2, 3, 1, 0, 4 },  // < 2160p
     { 0, 1, 1, 2, 3, 1, 3, 3 },  // >= 2160p
   };
+#endif
   return kLevels[is_4k_or_larger != 0][clamp(speed, 0, 7)];
 }
 
@@ -203,10 +214,17 @@ static void set_good_speed_feature_framesize_dependent(
   // conservative WARP threshold) to protect coding efficiency on A2 and B1 and
   // avoid breaking downstream compound/warp NEWMV reuse. Off at speed 5 and at
   // 4K speeds 3-4 where the time/quality ratio is below the speed bar.
+#if SF_LOW_ABLATE == 3
+  static const int inter_cand_gate_level[2][8] = {
+    { 0, 0, 0, 0, 0, 0, 2, 2 },  // 1080p to below 4K.
+    { 0, 0, 0, 0, 0, 0, 2, 2 },  // 4K and larger.
+  };
+#else
   static const int inter_cand_gate_level[2][8] = {
     { 0, 1, 1, 1, 2, 0, 2, 2 },  // 1080p to below 4K.
     { 0, 1, 1, 0, 0, 0, 2, 2 },  // 4K and larger.
   };
+#endif
   sf->inter_sf.inter_cand_gate_level =
       (cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger &&
        !av2_is_strong_scc(cpi))
@@ -293,9 +311,17 @@ static void set_good_speed_feature_framesize_dependent(
       sf->part_sf.partition_search_breakout_rate_thr = 120;
     }
 
+#if SF_LOW_ABLATE == 11
+    if (is_1080p_or_larger) {
+      sf->tx_sf.tx_type_search.prune_tx_type_using_stats =
+          (frame_is_boosted(cpi) || cm->current_frame.pyramid_level <= 2) ? 0
+                                                                          : 1;
+    }
+#else
     if (is_1080p_or_larger) {
       sf->tx_sf.tx_type_search.prune_tx_type_using_stats = 1;
     }
+#endif
 
     if (is_4k_or_larger) {
       sf->part_sf.intra_two_pass_max_qindex = 95;
@@ -511,12 +537,14 @@ static void set_good_speed_features_framesize_independent(
     sf->hl_sf.early_term_tip_direct_output_search = true;
     sf->hl_sf.tip_direct_output_rank_band_period = 8;
 
+#if SF_LOW_ABLATE != 4
     sf->lpf_sf.wienerns_refine_iters = 0;
     sf->lpf_sf.wienerns_fast_frame_filter_opt = 1;
     // Trim the RU-size candidate set by pyramid level (policy in pickrst.c).
     // drop_low is disabled later for small resolutions.
     sf->lpf_sf.reduce_lr_unit_size_by_pyr = 1;
     sf->lpf_sf.reduce_lr_unit_size_by_pyr_drop_low = 1;
+#endif
 
     sf->flexmv_sf.prune_non_one_pel_mv_using_best_mv_prec = 1;
     sf->inter_sf.selective_ref_frame = 2;
@@ -576,7 +604,11 @@ static void set_good_speed_features_framesize_independent(
     }
     // Skip the second-best full-pel candidate's subpel refinement in the
     // single-ref NEWMV search.
+#if SF_LOW_ABLATE == 10
+    sf->mv_sf.skip_second_best_subpel = 0;
+#else
     sf->mv_sf.skip_second_best_subpel = 1;
+#endif
 
     // Predictive single-ref NEWMV reuse across the DRL.
     sf->mv_sf.predict_repeated_newmv = 1;
@@ -607,21 +639,29 @@ static void set_good_speed_features_framesize_independent(
 
     sf->part_sf.skip_revisit_by_rd_bound = 1;
     sf->lpf_sf.enable_deblock_for_partition_search = 1;
+#if SF_LOW_ABLATE != 1
     if (!is_scc_any) {
       sf->mv_sf.newmv_drl_search_limit = boosted ? 2 : 1;
     }
+#endif
     sf->mv_sf.reduce_search_range = 1;
     sf->mv_sf.subpel_search_type = boosted ? USE_8_TAPS : USE_4_TAPS;
+#if SF_LOW_ABLATE == 10
+    sf->mv_sf.warp_mv_refine_early_term = false;
+#else
     sf->mv_sf.warp_mv_refine_early_term =
         (cm->current_frame.pyramid_level >= 3);
+#endif
 
     sf->lpf_sf.cdef_pick_method = CDEF_FAST_SEARCH_LVL1;
     sf->lpf_sf.ccso_terminate_search_luma_pass_count = 16;
     sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 32;
     sf->part_sf.intra_two_pass_partition_search = TWO_PASS_PART_FAST;
     sf->part_sf.intra_two_pass_max_qindex = 95;
+#if SF_LOW_ABLATE != 1
     sf->inter_sf.prune_ref_setup_and_warpmv = true;
     sf->inter_sf.prune_subblock_ref_frames = 1;
+#endif
   }
 
   // Speed 1 keeps the speed-0 values of these six fields and of
@@ -632,7 +672,11 @@ static void set_good_speed_features_framesize_independent(
   if (speed >= 2) {
     sf->part_sf.prune_rect_split_by_rd = 1;
     sf->inter_sf.early_term_warp_delta_refine = true;
+#if SF_LOW_ABLATE == 8
+    sf->inter_sf.prune_comp_search_by_single_result = boosted ? 0 : 1;
+#else
     sf->inter_sf.prune_comp_search_by_single_result = boosted ? 2 : 1;
+#endif
     // Only useful together with the _by_tid level: without it no six-param
     // warp delta search is deferred, and WARP_NEWMV would only take a winner
     // slot (see handle_warp_delta_mode()).
@@ -648,7 +692,11 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_warp_delta_by_ref_idx = 1;
     sf->tx_sf.enable_adaptive_tx_search_level = true;
     sf->mv_sf.warp_search_method_sec_ref = WARP_SEARCH_DIAMOND;
+#if SF_LOW_ABLATE == 10
+    sf->mv_sf.warp_mv_refine_early_term = false;
+#else
     sf->mv_sf.warp_mv_refine_early_term = boosted ? false : true;
+#endif
     sf->part_sf.prune_rect_split_by_rd = 2;
 
     sf->part_sf.disable_uneven_4way_partitions = true;
@@ -658,7 +706,11 @@ static void set_good_speed_features_framesize_independent(
       sf->mv_sf.exhaustive_searches_thresh = (1 << 21);
     }
     if (!is_4k_or_larger) {
+#if SF_LOW_ABLATE == 10
+      sf->mv_sf.subpel_search_type = boosted ? USE_8_TAPS : USE_4_TAPS;
+#else
       sf->mv_sf.subpel_search_type = USE_4_TAPS;
+#endif
       sf->inter_sf.prune_comp_type_by_model_rd = boosted ? 0 : 1;
       sf->inter_sf.reuse_inter_intra_mode = 1;
       sf->inter_sf.skip_repeated_newmv = 1;
@@ -723,7 +775,12 @@ static void set_good_speed_features_framesize_independent(
 
     // These features are moved down from speed 3
     // --- Start ---
+#if SF_LOW_ABLATE == 11
+    sf->interp_sf.use_interp_filter =
+        (boosted || cm->current_frame.pyramid_level <= 2) ? 0 : 1;
+#else
     sf->interp_sf.use_interp_filter = 1;
+#endif
     sf->tx_sf.tx_type_search.skip_tx_search = 1;
     sf->rd_sf.disable_tcq = 0;
     sf->part_sf.disable_ext_partitions =
@@ -732,7 +789,11 @@ static void set_good_speed_features_framesize_independent(
     if (is_720p_or_larger) {
       sf->lpf_sf.ccso_eo_band_mask = 9;
     }
+#if SF_LOW_ABLATE == 10
+    sf->mv_sf.subpel_search_type = boosted ? USE_8_TAPS : USE_4_TAPS;
+#else
     sf->mv_sf.subpel_search_type = USE_4_TAPS;
+#endif
     sf->inter_sf.prune_comp_type_by_model_rd = boosted ? 0 : 1;
     sf->inter_sf.reuse_inter_intra_mode = 1;
     sf->inter_sf.skip_repeated_newmv = 1;
@@ -766,7 +827,11 @@ static void set_good_speed_features_framesize_independent(
     sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 3 : 4;
 
     sf->mv_sf.auto_mv_step_size = 1;
+#if SF_LOW_ABLATE == 10
+    sf->mv_sf.subpel_iters_per_step = boosted ? 2 : 1;
+#else
     sf->mv_sf.subpel_iters_per_step = 1;
+#endif
     // adaptive_motion_search breaks encoder multi-thread tests.
     // The values in x->pred_mv[] differ for single and multi-thread cases.
     // See aomedia:1778.
@@ -776,7 +841,11 @@ static void set_good_speed_features_framesize_independent(
     if (!is_4k_or_larger) {
       sf->mv_sf.subpel_search_method = SUBPEL_TREE_PRUNED;
     }
+#if SF_LOW_ABLATE == 10
+    sf->mv_sf.warp_mv_refine_early_term = false;
+#else
     sf->mv_sf.warp_mv_refine_early_term = true;
+#endif
 
     sf->gm_sf.num_refinement_steps = 0;
 
@@ -787,10 +856,20 @@ static void set_good_speed_features_framesize_independent(
     if (!is_1080p_or_larger) {
       sf->inter_sf.adaptive_rd_thresh = 1;
     }
+#if SF_LOW_ABLATE == 11
+    sf->inter_sf.comp_inter_joint_search_thresh =
+        (boosted || cm->current_frame.pyramid_level <= 2) ? BLOCK_4X4
+                                                          : BLOCK_SIZES_ALL;
+#else
     sf->inter_sf.comp_inter_joint_search_thresh = BLOCK_SIZES_ALL;
+#endif
     sf->inter_sf.disable_wedge_search_var_thresh = 100;
     sf->inter_sf.prune_inter_modes_based_on_tpl = boosted ? 0 : 1;
+#if SF_LOW_ABLATE == 8
+    sf->inter_sf.prune_comp_search_by_single_result = boosted ? 0 : 2;
+#else
     sf->inter_sf.prune_comp_search_by_single_result = boosted ? 4 : 2;
+#endif
     sf->inter_sf.skip_repeated_full_newmv = 1;
     if (!is_4k_or_larger) {
       sf->inter_sf.txfm_rd_gate_level =
@@ -821,8 +900,13 @@ static void set_good_speed_features_framesize_independent(
     sf->tpl_sf.subpel_force_stop = QUARTER_PEL;
     sf->tpl_sf.search_method = DIAMOND;
 
+#if SF_LOW_ABLATE == 6
+    sf->tx_sf.adaptive_tx_type_search_idx = 4;
+    sf->tx_sf.adaptive_tx_partition_type_search_idx = 4;
+#else
     sf->tx_sf.adaptive_tx_type_search_idx = boosted ? 4 : 5;
     sf->tx_sf.adaptive_tx_partition_type_search_idx = boosted ? 4 : 5;
+#endif
     sf->tx_sf.tx_type_search.use_skip_flag_prediction = 2;
 
     // TODO(any): Refactor the code related to following winner mode speed
@@ -913,7 +997,11 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_bawp_by_gop_usage = 1;
     sf->inter_sf.fast_warp_delta_decoupled_search = 1;
 
+#if SF_LOW_ABLATE == 8
+    sf->inter_sf.prune_comp_search_by_single_result = boosted ? 0 : 3;
+#else
     sf->inter_sf.prune_comp_search_by_single_result = boosted ? 4 : 3;
+#endif
     sf->inter_sf.prune_comp_mode_eval_using_est_rd = 2;
     sf->inter_sf.prune_warp_delta_by_ref_idx = 2;
     sf->inter_sf.enable_six_param_warp_in_winner_mode_by_tid =
@@ -1310,6 +1398,14 @@ static void set_good_speed_features_framesize_independent(
       sf->inter_sf.prune_comp_search_by_single_result = 0;
     }
   }
+#if SF_LOW_ABLATE == 5
+  if (speed >= 1) {
+    sf->lpf_sf.cdef_pick_method = CDEF_FULL_SEARCH;
+    sf->lpf_sf.ccso_eo_band_mask = 15;
+    sf->lpf_sf.ccso_terminate_search_luma_pass_count = 0;
+    sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 0;
+  }
+#endif
 }
 
 // Define frame size independent speed features for low complexity decoding
@@ -2613,7 +2709,11 @@ static AVM_INLINE void set_sms_split_level(AV2_COMP *cpi, int speed) {
 // a good tradeoff at 1080p and above, at speed 5 and higher.
 static AVM_INLINE void set_sms_term_none_level(AV2_COMP *cpi, int speed) {
   const AV2_COMMON *const cm = &cpi->common;
+#if SF_LOW_ABLATE == 9
+  if (cpi->oxcf.mode == GOOD && speed >= 4 &&
+#else
   if (cpi->oxcf.mode == GOOD && speed >= 5 &&
+#endif
       AVMMIN(cm->width, cm->height) >= 1080) {
     cpi->sf.part_sf.simple_motion_search_early_term_none = 0;
   }
@@ -2847,7 +2947,12 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
       sf->tx_sf.prune_tx_search_by_pre_rd = 1;
       sf->winner_mode_sf.dc_blk_pred_level = 2;
       sf->mv_sf.warp_search_method = WARP_SEARCH_DIAMOND;
+#if SF_LOW_ABLATE == 9
+      sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning =
+          (cm->current_frame.pyramid_level >= 4) ? 1 : 0;
+#else
       sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 1;
+#endif
     }
 
     // Speed-5 values.
@@ -2861,12 +2966,20 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
 
     sf->inter_sf.alt_ref_search_fp = 1;
     if (min_side < 2160 || low_qindex) {
+#if SF_LOW_ABLATE == 9
+      sf->inter_sf.txfm_rd_gate_level = is_arf2 ? 1 : 4;
+#else
       sf->inter_sf.txfm_rd_gate_level = 4;
+#endif
     }
     sf->inter_sf.prune_bawp_by_gop_usage = 1;
     sf->inter_sf.fast_warp_delta_decoupled_search = 1;
     if (min_side >= 1080 && !is_scc_any) {
+#if SF_LOW_ABLATE == 2
+      sf->inter_sf.prune_warp_delta_modes = 1;
+#else
       sf->inter_sf.prune_warp_delta_modes = (min_side >= 2160) ? 4 : 3;
+#endif
     }
     sf->inter_sf.prune_inter_modes_based_on_tpl = 3;
 
@@ -2948,6 +3061,15 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
       sf->winner_mode_sf.motion_mode_for_winner_cand = 3;
   }
 
+#if SF_LOW_ABLATE == 5
+  if (speed >= 1) {
+    sf->lpf_sf.cdef_pick_method = CDEF_FULL_SEARCH;
+    sf->lpf_sf.ccso_eo_band_mask = 15;
+    sf->lpf_sf.ccso_terminate_search_luma_pass_count = 0;
+    sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 0;
+  }
+#endif
+
   set_speed_feature_params(cpi);
 }
 
@@ -3002,6 +3124,33 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     // coeff-opt level (keeps full optimization on KF/ARF/GF references while
     // pruning more on the non-reference leaves). Speed 0 keeps its original
     // behavior.
+#if SF_LOW_ABLATE == 7
+    const int qindex_thresh = 124 + qindex_offset;
+    const int qindex_thresh2 = 113 + qindex_offset;
+
+    if (cm->quant_params.base_qindex <= qindex_thresh) {
+      sf->rd_sf.perform_coeff_opt =
+          (speed >= 1 && speed <= 2)
+              ? (speed1_keeps_speed0_search(cpi, speed) ? 1 : (boosted ? 1 : 2))
+              : (2 + is_1080p_or_larger);
+      memcpy(winner_mode_params->coeff_opt_dist_threshold,
+             coeff_opt_dist_thresholds[sf->rd_sf.perform_coeff_opt],
+             sizeof(winner_mode_params->coeff_opt_dist_threshold));
+      sf->inter_sf.skip_repeated_newmv = 1;
+      sf->tx_sf.model_based_prune_tx_search_level = 0;
+
+      if (is_1080p_or_larger &&
+          cm->quant_params.base_qindex <= qindex_thresh2) {
+        sf->inter_sf.selective_ref_frame = 2;
+        sf->rd_sf.tx_domain_dist_level = boosted ? 1 : 2;
+        sf->rd_sf.tx_domain_dist_thres_level = 1;
+        if (speed == 0) {
+          sf->tx_sf.tx_type_search.prune_2d_txfm_mode = TX_TYPE_PRUNE_2;
+        }
+        sf->tx_sf.tx_type_search.skip_tx_search = 1;
+      }
+    }
+#else
     const int qindex_thresh =
         ((speed >= 1 && speed <= 2) ? 200 : 124) + qindex_offset;
     const int qindex_thresh2 = 113 + qindex_offset;
@@ -3025,6 +3174,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
         sf->tx_sf.tx_type_search.skip_tx_search = 1;
       }
     }
+#endif
   }
 
   if (cpi->oxcf.mode == GOOD && speed >= 0) {
@@ -3049,11 +3199,13 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
             AVMMAX(sf->tx_sf.restrict_tx_partition_type_search, 1);
       }
 
+#if SF_LOW_ABLATE != 6
       if (speed >= 1 && cm->quant_params.base_qindex <= qindex_thresh2) {
         sf->tx_sf.adaptive_tx_type_search_idx = 5;
         if (!speed1_keeps_speed0_search(cpi, speed))
           sf->tx_sf.adaptive_tx_partition_type_search_idx = 5;
       }
+#endif
     }
 
     // Speeds 6-7 (and 1080p at speed 5) and deep pyramid levels, except for
@@ -3129,11 +3281,20 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   // retaining only the (Resolution, Speed) cells that pass per-speed
   // qualification bars.
   const int is_360p_or_larger = AVMMIN(cm->width, cm->height) >= 360;
+#if SF_LOW_ABLATE != 9
   const int qindex_le_185 = cm->quant_params.base_qindex <= 185 + qindex_offset;
+#endif
   const int qindex_ge_160 = cm->quant_params.base_qindex >= 160 + qindex_offset;
 
   if (speed >= 1 && (speed <= 8 || cpi->oxcf.mode == REALTIME)) {
     sf->part_sf.use_square_partition_only_threshold = BLOCK_LARGEST;
+#if SF_LOW_ABLATE == 9
+    if (speed == 4) {
+      if (!is_720p_or_larger && !boosted) {
+        sf->part_sf.use_square_partition_only_threshold = BLOCK_64X64;
+      }
+    } else if (speed == 5) {
+#else
     if ((speed >= 1 && speed <= 2)) {
       if (is_2160p_or_larger && !boosted && qindex_le_185) {
         sf->part_sf.use_square_partition_only_threshold = BLOCK_128X128;
@@ -3145,6 +3306,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
         sf->part_sf.use_square_partition_only_threshold = BLOCK_64X64;
       }
     } else if (speed == 5) {
+#endif
       if (!is_1080p_or_larger && is_720p_or_larger) {
         if (!boosted && qindex_ge_160) {
           sf->part_sf.use_square_partition_only_threshold = BLOCK_128X128;
